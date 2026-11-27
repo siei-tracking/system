@@ -1,10 +1,10 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html dir="rtl" lang="ar">
 <head>
 <meta charset="UTF-8" />
 <script src="/system/config.js"></script>
 <script src="/system/pwa-install.js"></script>
-<link rel="manifest" href="/system/manifest-plan.webmanifest">  
+<link rel="manifest" href="/system/manifest-plan.webmanifest">
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <link rel="stylesheet" href="watermark.css">
 <title>قسم التخطيط / إصدار أمر العمل والتسعيرة - منصة تتبع أوامر العمل</title>
@@ -842,7 +842,7 @@ function showToast(msg, type){
   t.innerText  = msg || "";
   t.classList.add("show");
   clearTimeout(window.toastTimer);
-  window.toastTimer = setTimeout(function(){ t.classList.remove("show"); }, 3000);
+  window.toastTimer = setTimeout(function(){ t.classList.remove("show"); }, 4500);
 }
 
 /* دالة مشتركة للتحقق من انتهاء الجلسة في ردود السيرفر */
@@ -915,6 +915,8 @@ function resetAll(){
 /* ============================================================
  * SAVE FUNCTIONS
  * ============================================================ */
+/* إضافة أمر العمل وتثبيت التسعيرة في طلب واحد:
+   الخادم يحفظ الاثنين معاً، وإذا فشلت التسعيرة لا يبقى أمر عمل ناقص */
 async function saveNew(){
   if(isSubmitting) return;
   const token = getSessionToken();
@@ -936,76 +938,28 @@ async function saveNew(){
   setBtnLoading(btn, true);
 
   try{
-    /* الخطوة ١: إضافة أمر العمل */
-    const r1  = await apiPost({ action:"addNewOrder", token, page:PAGE_NAME, orderNo:id, clientName:cl, userName:currentUserName });
-    const m1  = String((r1 && (r1.message || r1.result)) || "");
-
-    if(!r1 || !r1.ok){
-      if(handleSessionExpiry(m1)) return;
-      showToast(m1 || "تعذر إضافة أمر العمل", "error");
-      setBtnLoading(btn, false);
-      isSubmitting = false;
-      return;
+    let r = null;
+    /* إعادة المحاولة تلقائياً إذا كان النظام مشغولاً بإدخال آخر */
+    for(let attempt = 1; attempt <= 3; attempt++){
+      r = await apiPost({ action:"addOrderWithPlanning", token, page:PAGE_NAME, userName:currentUserName, data:{
+        orderNo: id, clientName: cl, price, days, testType: type, labPath
+      }});
+      const m = String((r && (r.message || r.result)) || "");
+      if(!(r && r.ok === false && (/مشغول/.test(m) || /قيد التنفيذ/.test(m)))) break;
+      await new Promise(function(res){ setTimeout(res, 1500 + Math.random() * 2000); });
     }
-
-    /* الخطوة ٢: تثبيت التسعيرة */
-    const r2  = await apiPost({ action:"processPlanning", token, page:PAGE_NAME, data:{
-      orderNo: id, price, days, testType: type, labPath, userName: currentUserName
-    }});
-    const m2  = String((r2 && (r2.message || r2.result)) || "");
-
-    if(!r2 || !r2.ok){
-      if(handleSessionExpiry(m2)) return;
-      showToast(m2 || "تم إضافة أمر العمل لكن تعذرت التسعيرة", "warn");
-      setBtnLoading(btn, false);
-      isSubmitting = false;
-      return;
-    }
-
-    showSuccess("تم إضافة أمر العمل وتثبيت التسعيرة بنجاح");
-    showToast("✅ تم الحفظ بنجاح", "success");
-
-  }catch(err){
-    showToast("خطأ في الاتصال", "error");
-    setBtnLoading(btn, false);
-    isSubmitting = false;
-  }
-}
-
-async function savePrice(){
-  if(isSubmitting) return;
-  const token = getSessionToken();
-  if(!token){ goToLogin(); return; }
-
-  const type = document.getElementById("pType").value;
-  const d = {
-    orderNo:  String(document.getElementById("pID").value   || "").trim(),
-    price:    String(document.getElementById("pVal").value  || "").trim(),
-    days:     String(document.getElementById("pDays").value || "").trim(),
-    testType: type,
-    labPath:  (type === "مختبرات") ? document.getElementById("pLabVal").value: "",
-    userName: currentUserName
-  };
-
-  if(!d.orderNo || !d.testType){ showToast("اكمل الحقول", "warn"); return; }
-
-  isSubmitting = true;
-  const btn = document.getElementById("btnPrice");
-  setBtnLoading(btn, true);
-
-  try{
-    const r   = await apiPost({ action:"processPlanning", token, page:PAGE_NAME, data:d });
     const msg = String((r && (r.message || r.result)) || "");
 
     if(r && r.ok){
-      showSuccess("تم تثبيت التسعيرة وعدد الأيام وتوثيقها");
-      showToast(msg || "تم تثبيت التسعيرة بنجاح", "success");
+      showSuccess("تم إضافة أمر العمل " + id + " وتثبيت التسعيرة بنجاح");
+      showToast("✅ تم الحفظ بنجاح", "success");
     }else{
       if(handleSessionExpiry(msg)) return;
       showToast(msg || "تعذر حفظ البيانات", "error");
       setBtnLoading(btn, false);
       isSubmitting = false;
     }
+
   }catch(err){
     showToast("خطأ في الاتصال", "error");
     setBtnLoading(btn, false);
