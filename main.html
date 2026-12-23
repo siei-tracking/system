@@ -3134,5 +3134,191 @@
   </div>
 </div>
 
+
+<!-- ===== إدخال أمر عمل جديد (للمخولين بتعديل التسعيرة) ===== -->
+<script>
+/* ============================================================
+ * main-neworder.js — إدخال أمر عمل جديد من صفحة main
+ * يظهر الزر فقط للمخولين بتعديل التسعيرة (السيرفر يتحقق أيضاً)
+ * الحفظ في عملية واحدة: أمر العمل + التسعيرة (addOrderWithPlanning)
+ * ============================================================ */
+(function () {
+  "use strict";
+
+  var NO_PAGE = "main";
+  var busy = false;
+
+  function api(payload) {
+    if (typeof window.apiPost === "function") return window.apiPost(payload);
+    return fetch(window.APP_CONFIG.API_BASE, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify(payload)
+    }).then(function (r) { return r.json(); });
+  }
+  function token() { return typeof window.getSessionToken === "function" ? window.getSessionToken() : ""; }
+  function toast(m, t) { if (typeof window.showMsg === "function") window.showMsg(m, t); else alert(m); }
+  function $(id) { return document.getElementById(id); }
+  function userName() {
+    try { if (typeof CURRENT_USER_NAME !== "undefined" && CURRENT_USER_NAME) return CURRENT_USER_NAME; } catch (e) {}
+    return "";
+  }
+
+  /* ===== الواجهة ===== */
+  function injectUi() {
+    if ($("btnNewOrder")) return;
+
+    var css = document.createElement("style");
+    css.textContent =
+      "#btnNewOrder{background:linear-gradient(180deg,#f5a623,#e59712);color:#fff;box-shadow:0 10px 20px rgba(245,166,35,.25)}" +
+      "#noModal .pm-field input,#noModal .pm-field select{font-family:'Cairo',sans-serif}" +
+      "#noModal .no-note{font-size:12px;font-weight:800;color:#758292;margin-top:6px;text-align:center}";
+    document.head.appendChild(css);
+
+    var btn = document.createElement("button");
+    btn.id = "btnNewOrder";
+    btn.type = "button";
+    btn.className = "btn";
+    btn.innerHTML = '<i class="fas fa-plus-circle"></i> أمر عمل جديد';
+    btn.addEventListener("click", openModal);
+    var controls = document.querySelector(".controls");
+    if (controls) controls.insertBefore(btn, controls.firstChild);
+
+    var ov = document.createElement("div");
+    ov.className = "pricing-modal-overlay";
+    ov.id = "newOrderModalOverlay";
+    ov.innerHTML =
+      '<div class="pricing-modal" id="noModal" style="max-width:480px;">' +
+        '<button class="pricing-modal-close" type="button" id="noClose" title="إغلاق">✕</button>' +
+        '<div class="pricing-modal-title"><i class="fas fa-plus-circle"></i> إدخال أمر عمل جديد</div>' +
+        '<div class="pricing-modal-sub">أمر العمل والتسعيرة يُحفظان معاً</div>' +
+        '<div class="pm-row2">' +
+          '<div class="pm-field"><label>رقم أمر العمل</label><input id="noOrderNo" type="text" autocomplete="off" style="text-align:center;font-weight:900;"></div>' +
+          '<div class="pm-field"><label>اسم الجهة المستفيدة</label><input id="noClient" type="text" autocomplete="off"></div>' +
+        '</div>' +
+        '<div class="pm-row2">' +
+          '<div class="pm-field"><label>التسعيرة</label><input id="noPrice" type="number" min="0" placeholder="0"></div>' +
+          '<div class="pm-field"><label>عدد الأيام</label><input id="noDays" type="number" min="0" placeholder="0"></div>' +
+        '</div>' +
+        '<div class="pm-field"><label>نوع الفحص</label>' +
+          '<select id="noType">' +
+            '<option value="">اختر النوع</option>' +
+            '<option value="مختبرات">الفحص المختبري</option>' +
+            '<option value="مصاعد">فحص المصاعد</option>' +
+            '<option value="لحام">اللحام</option>' +
+          '</select></div>' +
+        '<div class="pm-field" id="noLabBox" style="display:none;"><label>التوجيه</label>' +
+          '<select id="noLab"><option value="ورشة">ورشة</option><option value="مختبرات فقط">مختبرات فقط</option></select></div>' +
+        '<button class="pm-btn" type="button" id="noBtn"><i class="fas fa-save"></i> حفظ أمر العمل</button>' +
+        '<div class="no-note">يُسجَّل باسم: <span id="noUser">—</span></div>' +
+      '</div>';
+    document.body.appendChild(ov);
+
+    ov.addEventListener("click", function (e) { if (e.target === ov) closeModal(); });
+    $("noClose").addEventListener("click", closeModal);
+    $("noType").addEventListener("change", function () {
+      $("noLabBox").style.display = this.value === "مختبرات" ? "block" : "none";
+    });
+    $("noBtn").addEventListener("click", save);
+    ["noOrderNo", "noClient", "noPrice", "noDays"].forEach(function (id) {
+      $(id).addEventListener("keydown", function (e) { if (e.key === "Enter") save(); });
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && ov.classList.contains("open")) closeModal();
+    });
+  }
+
+  function openModal() {
+    ["noOrderNo", "noClient", "noPrice", "noDays"].forEach(function (id) { $(id).value = ""; });
+    $("noType").value = "";
+    $("noLab").value = "ورشة";
+    $("noLabBox").style.display = "none";
+    $("noUser").textContent = userName() || "—";
+    resetBtn();
+    $("newOrderModalOverlay").classList.add("open");
+    setTimeout(function () { $("noOrderNo").focus(); }, 120);
+  }
+
+  function closeModal() {
+    if (busy) return;
+    $("newOrderModalOverlay").classList.remove("open");
+  }
+
+  function resetBtn() {
+    var b = $("noBtn");
+    b.disabled = false;
+    b.innerHTML = '<i class="fas fa-save"></i> حفظ أمر العمل';
+  }
+
+  /* ===== الحفظ ===== */
+  async function save() {
+    if (busy) return;
+    var tk = token();
+    if (!tk) { location.href = "login.html?p=main"; return; }
+
+    var d = {
+      orderNo:    String($("noOrderNo").value || "").trim(),
+      clientName: String($("noClient").value || "").trim(),
+      price:      String($("noPrice").value || "").trim(),
+      days:       String($("noDays").value || "").trim(),
+      testType:   $("noType").value,
+      labPath:    $("noType").value === "مختبرات" ? $("noLab").value : ""
+    };
+    if (!d.orderNo)    { toast("⚠️ أدخل رقم أمر العمل", "warn"); $("noOrderNo").focus(); return; }
+    if (!d.clientName) { toast("⚠️ أدخل اسم الجهة المستفيدة", "warn"); $("noClient").focus(); return; }
+    if (!d.price)      { toast("⚠️ أدخل التسعيرة", "warn"); $("noPrice").focus(); return; }
+    if (!d.days)       { toast("⚠️ أدخل عدد الأيام", "warn"); $("noDays").focus(); return; }
+    if (!d.testType)   { toast("⚠️ اختر نوع الفحص", "warn"); return; }
+
+    busy = true;
+    var b = $("noBtn");
+    b.disabled = true;
+    b.innerHTML = '<i class="fas fa-spinner fa-spin"></i> جاري الحفظ...';
+
+    try {
+      var res = null, msg = "";
+      for (var attempt = 0; attempt < 3; attempt++) {
+        res = await api({ action: "addOrderWithPlanning", token: tk, page: NO_PAGE, userName: userName(), data: d });
+        msg = String((res && (res.message || res.result)) || "");
+        if (msg.indexOf("⏳") === -1 && msg.indexOf("مشغول") === -1) break;
+        await new Promise(function (r) { setTimeout(r, 1500); });
+      }
+
+      busy = false;
+      if (res && (res.ok || msg.indexOf("✅") !== -1)) {
+        $("newOrderModalOverlay").classList.remove("open");
+        toast(msg || "✅ تم إضافة أمر العمل", "ok");
+        try {
+          if (typeof CURRENT_MODE !== "undefined" && CURRENT_MODE === "open" && typeof loadOpen === "function") {
+            if (typeof isLoadingData !== "undefined") isLoadingData = false;
+            loadOpen();
+          }
+        } catch (e) {}
+      } else {
+        toast(msg || "❌ فشل الحفظ", "err");
+        resetBtn();
+      }
+    } catch (err) {
+      busy = false;
+      toast("❌ خطأ في الاتصال", "err");
+      resetBtn();
+    }
+  }
+
+  /* ===== الصلاحية: يسأل السيرفر هل المستخدم مخول بالتسعيرة ===== */
+  async function init() {
+    var tk = token();
+    if (!tk) return;
+    try {
+      var r = await api({ action: "checkSession", token: tk, page: NO_PAGE });
+      if (r && r.ok && r.canEditPrice) injectUi();
+    } catch (e) {}
+  }
+
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
+  else init();
+})();
+</script>
+
 </body>
 </html>
